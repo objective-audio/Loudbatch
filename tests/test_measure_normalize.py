@@ -34,6 +34,7 @@ from loudbatch.normalize import (
     duration_compare_status,
     normalize_directory,
     pcm_codec_from_stream,
+    reference_files_by_stem,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -497,6 +498,7 @@ class MeasureNormalizeIntegrationTests(unittest.TestCase):
                 WORK_ROOT / "targets.csv",
                 {"loud": TARGET_I, "quiet": TARGET_I},
             ),
+            reference_dir=self.input_dir,
         )
         self.assertTrue((self.normalize_out / "loud.wav").is_file())
         self.assertTrue((self.normalize_out / "quiet.wav").is_file())
@@ -509,11 +511,11 @@ class MeasureNormalizeIntegrationTests(unittest.TestCase):
         self.assertEqual(norm_by_name["loud"]["sample_peak_status"], "")
         self.assertEqual(norm_by_name["loud"]["true_peak_status"], "")
         self.assertEqual(norm_by_name["loud"]["duration_status"], "")
-        self.assertRegex(norm_by_name["loud"]["input_duration"], r"^\d+\.\d{3}$")
+        self.assertRegex(norm_by_name["loud"]["reference_duration"], r"^\d+\.\d{3}$")
         self.assertRegex(norm_by_name["loud"]["output_duration"], r"^\d+\.\d{3}$")
         self.assertEqual(norm_by_name["quiet"]["duration_status"], "")
         self.assertEqual(
-            norm_by_name["quiet"]["input_duration"],
+            norm_by_name["quiet"]["reference_duration"],
             norm_by_name["quiet"]["output_duration"],
         )
         self.assertRegex(norm_by_name["loud"]["input_lufs"], r"^-?\d+\.\d$")
@@ -601,6 +603,9 @@ class ColumnMapDirectoryTests(unittest.TestCase):
         )
         row = norm_by_name["tone"]
         self.assertEqual(row["status"], "ok")
+        self.assertEqual(row["reference_duration"], "")
+        self.assertEqual(row["output_duration"], "")
+        self.assertEqual(row["duration_status"], "")
         self.assertEqual(float(row["目標LUFS"]), TARGET_I)
         self.assertRegex(row["入力LUFS"], r"^-?\d+\.\d$")
         self.assertNotIn("LUFS", row)
@@ -632,6 +637,7 @@ class NormalizeToMeasureCsvTests(unittest.TestCase):
             self.input_dir,
             self.normalize_out,
             csv_path=measure_csv,
+            reference_dir=self.reference_dir,
         )
         self.assertTrue((self.normalize_out / "loud.wav").is_file())
         self.assertTrue((self.normalize_out / "quiet.wav").is_file())
@@ -688,7 +694,7 @@ class MissingCsvTargetTests(unittest.TestCase):
         self.assertEqual(rows[0]["filename"], "tone")
         self.assertEqual(rows[0]["status"], "error")
         self.assertIn("目標値", str(rows[0]["error"]))
-        self.assertEqual(rows[0]["input_duration"], "")
+        self.assertEqual(rows[0]["reference_duration"], "")
         self.assertEqual(rows[0]["output_duration"], "")
         self.assertEqual(rows[0]["duration_status"], "")
         self.assertFalse((self.normalize_out / "tone.wav").exists())
@@ -837,6 +843,7 @@ class SilenceNormalizeFailureTests(unittest.TestCase):
                 WORK_ROOT / "silence_targets.csv",
                 {"silence": TARGET_I},
             ),
+            reference_dir=self.input_dir,
         )
         self.assertEqual(len(norm_rows), 1)
         norm = norm_rows[0]
@@ -845,7 +852,7 @@ class SilenceNormalizeFailureTests(unittest.TestCase):
         self.assertTrue(norm["error"])
         self.assertEqual(norm["output_duration"], "")
         self.assertEqual(norm["duration_status"], "")
-        self.assertRegex(str(norm["input_duration"]), r"^\d+\.\d{3}$")
+        self.assertRegex(str(norm["reference_duration"]), r"^\d+\.\d{3}$")
         self.assertFalse((self.normalize_out / "silence.wav").exists())
 
 
@@ -943,6 +950,7 @@ class ShortFilePadMeasureTests(unittest.TestCase):
                 WORK_ROOT / "short_targets.csv",
                 {"click": TARGET_I},
             ),
+            reference_dir=self.input_dir,
         )
         dst = self.normalize_out / "click.wav"
         self.assertTrue(dst.is_file())
@@ -952,8 +960,8 @@ class ShortFilePadMeasureTests(unittest.TestCase):
             fieldnames=list(NORMALIZE_CSV_FIELDNAMES),
         )["click"]
         self.assertEqual(short_row["duration_status"], "")
-        self.assertRegex(short_row["input_duration"], r"^\d+\.\d{3}$")
-        self.assertEqual(short_row["input_duration"], short_row["output_duration"])
+        self.assertRegex(short_row["reference_duration"], r"^\d+\.\d{3}$")
+        self.assertEqual(short_row["reference_duration"], short_row["output_duration"])
         src_stream = probe_audio_stream(self.short_wav)
         dst_stream = probe_audio_stream(dst)
         self.assertIsNotNone(src_stream)
@@ -1076,6 +1084,71 @@ class DurationCompareTests(unittest.TestCase):
             duration_compare_status(None, {"sample_rate": "48000", "nb_samples": "1"}),
             "unknown",
         )
+
+
+class ReferenceIndexTests(unittest.TestCase):
+    def test_rejects_duplicate_stems(self) -> None:
+        _clean_work_root()
+        root = WORK_ROOT / "refdup"
+        (root / "a").mkdir(parents=True)
+        (root / "b").mkdir(parents=True)
+        (root / "a" / "tone.wav").write_bytes(b"x")
+        (root / "b" / "tone.wav").write_bytes(b"y")
+        try:
+            with self.assertRaises(SystemExit) as ctx:
+                reference_files_by_stem(root, recursive=True)
+            self.assertIn("同じファイル名", str(ctx.exception))
+        finally:
+            _clean_work_root()
+
+
+@unittest.skipUnless(_ffmpeg_available(), "ffmpeg が PATH 上にありません")
+class ReferenceDurationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        _clean_work_root()
+        self.reference_dir = WORK_ROOT / "level_reference"
+        self.input_dir = WORK_ROOT / "level_input"
+        self.normalize_out = WORK_ROOT / "level_output"
+        _generate_sine(self.reference_dir / "tone.wav", volume_db=-6.0, duration=0.2)
+        _generate_sine(self.input_dir / "tone.wav", volume_db=-12.0, duration=1.0)
+
+    def tearDown(self) -> None:
+        _clean_work_root()
+
+    def test_compares_reference_length_against_normalized_output(self) -> None:
+        rows = normalize_directory(
+            self.input_dir,
+            self.normalize_out,
+            csv_path=_write_targets_csv(
+                WORK_ROOT / "level_targets.csv",
+                {"tone": TARGET_I},
+            ),
+            reference_dir=self.reference_dir,
+        )
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["status"], "ok")
+        self.assertEqual(row["reference_duration"], "0.200")
+        self.assertEqual(row["output_duration"], "1.000")
+        self.assertEqual(row["duration_status"], "diff")
+
+    def test_missing_reference_file_is_unknown(self) -> None:
+        _generate_sine(self.input_dir / "other.wav", volume_db=-12.0, duration=1.0)
+        rows = normalize_directory(
+            self.input_dir,
+            self.normalize_out,
+            csv_path=_write_targets_csv(
+                WORK_ROOT / "level_targets.csv",
+                {"tone": TARGET_I, "other": TARGET_I},
+            ),
+            reference_dir=self.reference_dir,
+        )
+        by_name = {str(row["filename"]): row for row in rows}
+        other = by_name["other"]
+        self.assertEqual(other["status"], "ok")
+        self.assertEqual(other["reference_duration"], "")
+        self.assertEqual(other["duration_status"], "unknown")
+        self.assertRegex(str(other["output_duration"]), r"^\d+\.\d{3}$")
 
 
 if __name__ == "__main__":

@@ -181,7 +181,18 @@ def duration_compare_status(
     return "diff" if abs(src_sec - dst_sec) > limit else ""
 
 
-def _fill_input_duration(row: Dict[str, object], src: Path) -> Optional[Mapping[str, Any]]:
+def reference_files_by_stem(directory: Path, *, recursive: bool = False) -> Dict[str, Path]:
+    """Map filename stems to audio files in the level-reference folder."""
+    found: Dict[str, Path] = {}
+    for path in iter_audio_files(directory, recursive=recursive):
+        key = csv_filename(path)
+        if key in found:
+            raise SystemExit(f"基準フォルダに同じファイル名が複数あります: {key}")
+        found[key] = path
+    return found
+
+
+def _fill_reference_duration(row: Dict[str, object], src: Path) -> Optional[Mapping[str, Any]]:
     if shutil.which("ffprobe") is None:
         return None
     stream = probe_audio_stream(src)
@@ -189,7 +200,7 @@ def _fill_input_duration(row: Dict[str, object], src: Path) -> Optional[Mapping[
         return None
     seconds = stream_duration_seconds(stream)
     if seconds is not None:
-        row["input_duration"] = format_duration_seconds(seconds)
+        row["reference_duration"] = format_duration_seconds(seconds)
     return stream
 
 
@@ -201,7 +212,7 @@ def _empty_normalize_row(src: Path) -> Dict[str, object]:
         "input_lufs": "",
         "target_lufs": "",
         "gain_db": "",
-        "input_duration": "",
+        "reference_duration": "",
         "output_duration": "",
         "duration_status": "",
         "sample_peak_status": "",
@@ -214,10 +225,12 @@ def normalize_file(
     dst: Path,
     *,
     target_i: float,
+    reference: Optional[Path] = None,
+    compare_duration: bool = False,
 ) -> Dict[str, object]:
     row = _empty_normalize_row(src)
     row["target_lufs"] = format_lufs(target_i)
-    src_stream = _fill_input_duration(row, src)
+    ref_stream = _fill_reference_duration(row, reference) if reference is not None else None
 
     pcm_error = validate_linear_pcm(src)
     if pcm_error:
@@ -289,12 +302,13 @@ def normalize_file(
         row["error"] = detail
         return row
 
-    dst_stream = probe_audio_stream(dst)
-    if dst_stream:
-        seconds = stream_duration_seconds(dst_stream)
-        if seconds is not None:
-            row["output_duration"] = format_duration_seconds(seconds)
-    row["duration_status"] = duration_compare_status(src_stream, dst_stream)
+    if compare_duration:
+        dst_stream = probe_audio_stream(dst)
+        if dst_stream:
+            seconds = stream_duration_seconds(dst_stream)
+            if seconds is not None:
+                row["output_duration"] = format_duration_seconds(seconds)
+        row["duration_status"] = duration_compare_status(ref_stream, dst_stream)
     row["status"] = "ok"
     return row
 
@@ -304,10 +318,17 @@ def normalize_directory(
     output_dir: Path,
     *,
     csv_path: Path,
+    reference_dir: Optional[Path] = None,
     recursive: bool = False,
     column_map: Optional[Mapping[str, str]] = None,
 ) -> List[Dict[str, object]]:
     targets = load_targets_csv(csv_path, column_map=column_map)
+    references = (
+        reference_files_by_stem(reference_dir, recursive=recursive)
+        if reference_dir is not None
+        else {}
+    )
+    compare_duration = reference_dir is not None
     output_csv = output_dir / "loudbatch_normalize.csv"
     files = iter_audio_files(input_dir, recursive=recursive)
     if not files:
@@ -331,10 +352,12 @@ def normalize_directory(
         dst = (output_dir / rel).resolve()
         print(f"正規化中: {src.name} → {dst}")
         target_i = targets.get(csv_filename(src))
+        reference = references.get(csv_filename(src))
         if target_i is None:
             row = _empty_normalize_row(src)
             row["error"] = "CSV に目標値がありません"
-            _fill_input_duration(row, src)
+            if reference is not None:
+                _fill_reference_duration(row, reference)
             rows.append(row)
             failed += 1
             print(f"  失敗: {row['error']}")
@@ -343,6 +366,8 @@ def normalize_directory(
             src,
             dst,
             target_i=target_i,
+            reference=reference,
+            compare_duration=compare_duration,
         )
         rows.append(row)
         if row["status"] == "ok":
@@ -365,7 +390,7 @@ def normalize_directory(
             if row.get("duration_status") == "diff":
                 print(
                     "  警告: 長さが一致しません"
-                    f" (入力 {row.get('input_duration')} 秒"
+                    f" (基準 {row.get('reference_duration')} 秒"
                     f" / 出力 {row.get('output_duration')} 秒)"
                 )
             elif row.get("duration_status") == "unknown":

@@ -42,7 +42,7 @@ NORMALIZE_CSV_FIELDNAMES = [
     "input_lufs",
     "target_lufs",
     "gain_db",
-    "input_duration",
+    "reference_duration",
     "output_duration",
     "duration_status",
     "sample_peak_status",
