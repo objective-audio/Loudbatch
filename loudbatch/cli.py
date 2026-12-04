@@ -73,6 +73,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="ファイルごとの目標 LUFS が入った CSV（measure の出力）",
     )
     normalize_p.add_argument(
+        "--reference",
+        type=Path,
+        help="レベルの基準になる音声フォルダ。長さの比較元（拡張子なしのファイル名で照合）",
+    )
+    normalize_p.add_argument(
         "-r",
         "--recursive",
         action="store_true",
@@ -108,11 +113,17 @@ def main(argv: list[str] | None = None) -> int:
         if output_dir == input_dir:
             parser.error("出力フォルダは入力フォルダと別にしてください（元ファイルを保持します）")
         csv_path = args.csv.expanduser().resolve()
+        reference_dir = None
+        if args.reference is not None:
+            reference_dir = args.reference.expanduser().resolve()
+            if reference_dir == output_dir:
+                parser.error("基準フォルダは出力フォルダと別にしてください")
         column_map = parse_column_map(args.columns, NORMALIZE_COLUMN_KEYS)
         normalize_directory(
             input_dir,
             output_dir,
             csv_path=csv_path,
+            reference_dir=reference_dir,
             recursive=args.recursive,
             column_map=column_map,
         )
