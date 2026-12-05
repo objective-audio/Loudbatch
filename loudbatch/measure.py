@@ -1,10 +1,14 @@
-"""Integrated loudness measurement using ffmpeg ebur128 or pyloudnorm."""
+"""Integrated loudness measurement using ffmpeg, pyloudnorm, or Music Understanding."""
 
 from __future__ import annotations
 
+import json
 import math
+import platform
 import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional
 
@@ -24,7 +28,12 @@ from .io_utils import (
 
 METER_FFMPEG = "ffmpeg"
 METER_PYLOUDNORM = "pyloudnorm"
-METERS = (METER_FFMPEG, METER_PYLOUDNORM)
+METER_APPLE = "apple"
+METERS = (METER_FFMPEG, METER_PYLOUDNORM, METER_APPLE)
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_APPLE_SOURCE = _REPO_ROOT / "native" / "musicunderstanding-meter" / "main.swift"
+_APPLE_BINARY = _REPO_ROOT / "workspace" / "bin" / "loudbatch-apple"
 
 # pyloudnorm channel gains are [L, R, C, Ls, Rs]. Layouts outside this set
 # (5.1 includes LFE in the 4th slot) would be weighted incorrectly.
@@ -76,13 +85,66 @@ def parse_ebur128(stderr: str) -> Dict[str, Optional[float]]:
 
 
 def resolve_meter(meter: str) -> str:
-    """Return a supported meter name. pyloudnorm must be installed when selected."""
+    """Return a supported meter name and check that its runtime is available."""
     if meter not in METERS:
         names = " / ".join(METERS)
         raise SystemExit(f"不明なメーターです: {meter}（{names}）")
     if meter == METER_PYLOUDNORM:
         require_pyloudnorm()
+    if meter == METER_APPLE:
+        require_apple_meter()
     return meter
+
+
+def macos_major() -> int:
+    version = platform.mac_ver()[0]
+    if not version:
+        return 0
+    try:
+        return int(version.split(".", 1)[0])
+    except ValueError:
+        return 0
+
+
+def require_apple_meter() -> Path:
+    """Build the Music Understanding helper on macOS 27+ and return its path."""
+    if sys.platform != "darwin" or macos_major() < 27:
+        raise SystemExit("apple メーターは macOS 27 の Music Understanding が必要です。")
+    return ensure_apple_binary()
+
+
+def ensure_apple_binary() -> Path:
+    if _APPLE_BINARY.is_file():
+        return _APPLE_BINARY
+    swiftc = shutil.which("swiftc")
+    if swiftc is None:
+        raise SystemExit(
+            "swiftc が見つかりません。Xcode を入れてから apple メーターを使ってください。"
+        )
+    if not _APPLE_SOURCE.is_file():
+        raise SystemExit(f"ヘルパーのソースがありません: {_APPLE_SOURCE}")
+    _APPLE_BINARY.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        [
+            swiftc,
+            "-O",
+            "-parse-as-library",
+            "-framework",
+            "MusicUnderstanding",
+            "-framework",
+            "AVFoundation",
+            "-o",
+            str(_APPLE_BINARY),
+            str(_APPLE_SOURCE),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0 or not _APPLE_BINARY.is_file():
+        detail = (result.stderr or result.stdout or f"exit {result.returncode}").strip()
+        tail = detail[-500:] if detail else f"exit {result.returncode}"
+        raise SystemExit(f"Music Understanding ヘルパーのビルドに失敗しました: {tail}")
+    return _APPLE_BINARY
 
 
 def require_pyloudnorm() -> None:
@@ -264,6 +326,10 @@ def _measure_pyloudnorm(path: Path, row: Dict[str, object]) -> Dict[str, object]
         integrated = -70.0
 
     row["integrated_lufs"] = format_lufs(integrated)
+    return _attach_ffmpeg_true_peak(path, row)
+
+
+def _attach_ffmpeg_true_peak(path: Path, row: Dict[str, object]) -> Dict[str, object]:
     try:
         peak_result = _run_ebur128(path)
     except OSError as exc:
@@ -275,6 +341,35 @@ def _measure_pyloudnorm(path: Path, row: Dict[str, object]) -> Dict[str, object]
     return row
 
 
+def _measure_apple(path: Path, row: Dict[str, object]) -> Dict[str, object]:
+    binary = ensure_apple_binary()
+    try:
+        result = subprocess.run(
+            [str(binary), str(path)],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        row["error"] = str(exc)
+        return row
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        row["error"] = detail[-500:] if detail else f"exit {result.returncode}"
+        return row
+    try:
+        payload = json.loads(result.stdout)
+        integrated = float(payload["integrated_lufs"])
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        detail = (result.stdout or "").strip()
+        tail = detail[-500:] if detail else "空の出力"
+        row["error"] = f"Music Understanding の結果を解析できませんでした: {tail}"
+        return row
+    if not math.isfinite(integrated):
+        integrated = -70.0
+    row["integrated_lufs"] = format_lufs(integrated)
+    return _attach_ffmpeg_true_peak(path, row)
+
+
 def measure_file(path: Path, meter: str = METER_FFMPEG) -> Dict[str, object]:
     meter = resolve_meter(meter)
     row = _empty_measure_row(path)
@@ -284,6 +379,8 @@ def measure_file(path: Path, meter: str = METER_FFMPEG) -> Dict[str, object]:
         return row
     if meter == METER_PYLOUDNORM:
         return _measure_pyloudnorm(path, row)
+    if meter == METER_APPLE:
+        return _measure_apple(path, row)
     return _measure_ffmpeg(path, row)
 
 

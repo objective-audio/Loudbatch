@@ -8,6 +8,7 @@ import io
 import math
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -32,12 +33,15 @@ from loudbatch.io_utils import (
 )
 from loudbatch.cli import build_parser
 from loudbatch.measure import (
+    METER_APPLE,
     METER_FFMPEG,
     METER_PYLOUDNORM,
     ebur128_filter,
+    macos_major,
     measure_directory,
     measure_file,
     pyloudnorm_channel_error,
+    require_apple_meter,
 )
 from loudbatch.normalize import (
     _peak_status,
@@ -51,6 +55,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 WORK_ROOT = REPO_ROOT / "workspace" / "test"
 TARGET_I = -23.0
 TOLERANCE_LU = 1.5
+
+
+def _apple_meter_available() -> bool:
+    if sys.platform != "darwin" or macos_major() < 27:
+        return False
+    try:
+        require_apple_meter()
+    except SystemExit:
+        return False
+    return True
 
 
 def _pyloudnorm_available() -> bool:
@@ -134,6 +148,25 @@ class MeterOptionTests(unittest.TestCase):
             ]
         )
         self.assertEqual(normalize_args.meter, METER_PYLOUDNORM)
+
+    def test_accepts_apple_on_both_commands(self) -> None:
+        measure_args = build_parser().parse_args(
+            ["measure", "in", "-o", "out", "--meter", "apple"]
+        )
+        self.assertEqual(measure_args.meter, METER_APPLE)
+        normalize_args = build_parser().parse_args(
+            [
+                "normalize",
+                "in",
+                "-o",
+                "out",
+                "--csv",
+                "targets.csv",
+                "--meter",
+                "apple",
+            ]
+        )
+        self.assertEqual(normalize_args.meter, METER_APPLE)
 
     def test_rejects_unknown_meter(self) -> None:
         with self.assertRaises(SystemExit):
@@ -1329,6 +1362,46 @@ class PyloudnormMeterTests(unittest.TestCase):
         self.assertEqual(surround_row["integrated_lufs"], "")
         ffmpeg_surround = measure_file(surround, meter=METER_FFMPEG)
         self.assertEqual(ffmpeg_surround["status"], "ok", msg=ffmpeg_surround.get("error"))
+
+
+@unittest.skipUnless(_ffmpeg_available(), "ffmpeg が PATH 上にありません")
+@unittest.skipUnless(_apple_meter_available(), "apple メーターをビルドできません")
+class AppleMeterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        _clean_work_root()
+        self.input_dir = WORK_ROOT / "apple_input"
+        self.tone = self.input_dir / "tone.wav"
+        _generate_sine(self.tone, volume_db=-6.0)
+
+    def tearDown(self) -> None:
+        _clean_work_root()
+
+    def test_integrated_is_finite_and_true_peak_comes_from_ebur128(self) -> None:
+        ffmpeg_row = measure_file(self.tone, meter=METER_FFMPEG)
+        apple_row = measure_file(self.tone, meter=METER_APPLE)
+        self.assertEqual(ffmpeg_row["status"], "ok", msg=ffmpeg_row.get("error"))
+        self.assertEqual(apple_row["status"], "ok", msg=apple_row.get("error"))
+        self.assertRegex(str(apple_row["integrated_lufs"]), r"^-?\d+\.\d$")
+        self.assertLessEqual(
+            abs(
+                float(str(apple_row["integrated_lufs"]))
+                - float(str(ffmpeg_row["integrated_lufs"]))
+            ),
+            TOLERANCE_LU,
+            msg=f"apple I={apple_row['integrated_lufs']} ffmpeg I={ffmpeg_row['integrated_lufs']}",
+        )
+        self.assertNotEqual(apple_row["true_peak_db"], "")
+        self.assertIsInstance(apple_row["true_peak_db"], float)
+
+    def test_short_file_is_measured_without_raising(self) -> None:
+        short = self.input_dir / "click.wav"
+        _generate_sine(short, volume_db=-6.0, duration=0.2)
+        row = measure_file(short, meter=METER_APPLE)
+        self.assertIn(row["status"], ("ok", "error"))
+        if row["status"] == "ok":
+            self.assertRegex(str(row["integrated_lufs"]), r"^-?\d+\.\d$")
+        else:
+            self.assertTrue(row["error"])
 
 
 if __name__ == "__main__":

@@ -20,7 +20,8 @@ def _meter_parent() -> argparse.ArgumentParser:
         help=(
             "Integrated ラウドネスの計測方法（既定: ffmpeg の ebur128）。"
             "pyloudnorm は mono / stereo / 3.0 / 5.0。"
-            "True Peak はどちらの場合も ffmpeg"
+            "apple は macOS 27 の Music Understanding。"
+            "True Peak は常に ffmpeg"
         ),
     )
     return parent
