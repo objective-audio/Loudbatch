@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
+import io
 import math
 import shutil
 import subprocess
@@ -28,7 +30,15 @@ from loudbatch.io_utils import (
     validate_linear_pcm,
     write_csv,
 )
-from loudbatch.measure import ebur128_filter, measure_directory, measure_file
+from loudbatch.cli import build_parser
+from loudbatch.measure import (
+    METER_FFMPEG,
+    METER_PYLOUDNORM,
+    ebur128_filter,
+    measure_directory,
+    measure_file,
+    pyloudnorm_channel_error,
+)
 from loudbatch.normalize import (
     _peak_status,
     duration_compare_status,
@@ -41,6 +51,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 WORK_ROOT = REPO_ROOT / "workspace" / "test"
 TARGET_I = -23.0
 TOLERANCE_LU = 1.5
+
+
+def _pyloudnorm_available() -> bool:
+    try:
+        import pyloudnorm  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def _ffmpeg_available() -> bool:
@@ -87,6 +105,55 @@ def _generate_sine(
     if result.returncode != 0 or not dst.is_file():
         detail = (result.stderr or result.stdout or f"exit {result.returncode}").strip()[-500:]
         raise RuntimeError(f"sine WAV の生成に失敗しました: {detail}")
+
+
+class MeterOptionTests(unittest.TestCase):
+    def test_default_meter_is_ffmpeg(self) -> None:
+        measure_args = build_parser().parse_args(["measure", "in", "-o", "out"])
+        self.assertEqual(measure_args.meter, METER_FFMPEG)
+        normalize_args = build_parser().parse_args(
+            ["normalize", "in", "-o", "out", "--csv", "targets.csv"]
+        )
+        self.assertEqual(normalize_args.meter, METER_FFMPEG)
+
+    def test_accepts_pyloudnorm_on_both_commands(self) -> None:
+        measure_args = build_parser().parse_args(
+            ["measure", "in", "-o", "out", "--meter", "pyloudnorm"]
+        )
+        self.assertEqual(measure_args.meter, METER_PYLOUDNORM)
+        normalize_args = build_parser().parse_args(
+            [
+                "normalize",
+                "in",
+                "-o",
+                "out",
+                "--csv",
+                "targets.csv",
+                "--meter",
+                "pyloudnorm",
+            ]
+        )
+        self.assertEqual(normalize_args.meter, METER_PYLOUDNORM)
+
+    def test_rejects_unknown_meter(self) -> None:
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                build_parser().parse_args(
+                    ["measure", "in", "-o", "out", "--meter", "essentia"]
+                )
+
+    def test_pyloudnorm_channel_policy(self) -> None:
+        self.assertIsNone(pyloudnorm_channel_error(1, "mono"))
+        self.assertIsNone(pyloudnorm_channel_error(2, "stereo"))
+        self.assertIsNone(pyloudnorm_channel_error(3, "3.0"))
+        self.assertIsNone(pyloudnorm_channel_error(5, "5.0(side)"))
+        surround = pyloudnorm_channel_error(6, "5.1")
+        self.assertIsNotNone(surround)
+        assert surround is not None
+        self.assertIn("5.1", surround)
+        self.assertIn("ffmpeg", surround)
+        quad = pyloudnorm_channel_error(4, "quad")
+        self.assertIsNotNone(quad)
 
 
 class PcmCodecFromStreamTests(unittest.TestCase):
@@ -1149,6 +1216,119 @@ class ReferenceDurationTests(unittest.TestCase):
         self.assertEqual(other["reference_duration"], "")
         self.assertEqual(other["duration_status"], "unknown")
         self.assertRegex(str(other["output_duration"]), r"^\d+\.\d{3}$")
+
+
+def _generate_channels(dst: Path, channels: int) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    ffmpeg = require_ffmpeg()
+    result = subprocess.run(
+        [
+            ffmpeg,
+            "-hide_banner",
+            "-nostats",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=1",
+            "-ac",
+            str(channels),
+            "-c:a",
+            "pcm_s16le",
+            str(dst),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0 or not dst.is_file():
+        detail = (result.stderr or result.stdout or f"exit {result.returncode}").strip()[-500:]
+        raise RuntimeError(f"{channels} ch WAV の生成に失敗しました: {detail}")
+
+
+@unittest.skipUnless(_ffmpeg_available(), "ffmpeg が PATH 上にありません")
+@unittest.skipUnless(_pyloudnorm_available(), "pyloudnorm がインストールされていません")
+class PyloudnormMeterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        _clean_work_root()
+        self.input_dir = WORK_ROOT / "pyln_input"
+        self.measure_out = WORK_ROOT / "pyln_measure_out"
+        self.normalize_out = WORK_ROOT / "pyln_normalize_out"
+        self.remeasure_out = WORK_ROOT / "pyln_remeasure_out"
+        self.tone = self.input_dir / "tone.wav"
+        _generate_sine(self.tone, volume_db=-6.0)
+
+    def tearDown(self) -> None:
+        _clean_work_root()
+
+    def test_integrated_is_close_to_ffmpeg_and_true_peak_still_comes_from_ebur128(self) -> None:
+        ffmpeg_row = measure_file(self.tone, meter=METER_FFMPEG)
+        pyln_row = measure_file(self.tone, meter=METER_PYLOUDNORM)
+        self.assertEqual(ffmpeg_row["status"], "ok", msg=ffmpeg_row.get("error"))
+        self.assertEqual(pyln_row["status"], "ok", msg=pyln_row.get("error"))
+        ffmpeg_i = float(str(ffmpeg_row["integrated_lufs"]))
+        pyln_i = float(str(pyln_row["integrated_lufs"]))
+        self.assertLessEqual(
+            abs(pyln_i - ffmpeg_i),
+            1.0,
+            msg=f"pyloudnorm I={pyln_i} ffmpeg I={ffmpeg_i}",
+        )
+        self.assertNotEqual(pyln_row["true_peak_db"], "")
+        self.assertIsInstance(pyln_row["true_peak_db"], float)
+
+    def test_normalize_with_pyloudnorm_hits_target_when_remeasured(self) -> None:
+        measure_csv = self.measure_out / "loudbatch.csv"
+        measure_directory(
+            self.input_dir,
+            measure_csv,
+            meter=METER_PYLOUDNORM,
+        )
+        by_name = _rows_by_filename(measure_csv)
+        self.assertEqual(by_name["tone"]["status"], "ok")
+        self.assertRegex(by_name["tone"]["integrated_lufs"], r"^-?\d+\.\d$")
+
+        normalize_directory(
+            self.input_dir,
+            self.normalize_out,
+            csv_path=_write_targets_csv(WORK_ROOT / "pyln_targets.csv", {"tone": TARGET_I}),
+            meter=METER_PYLOUDNORM,
+        )
+        self.assertTrue((self.normalize_out / "tone.wav").is_file())
+        norm = _rows_by_filename(
+            self.normalize_out / "loudbatch_normalize.csv",
+            fieldnames=list(NORMALIZE_CSV_FIELDNAMES),
+        )["tone"]
+        self.assertEqual(norm["status"], "ok", msg=norm.get("error"))
+        self.assertEqual(norm["true_peak_status"], "")
+
+        rem = measure_file(self.normalize_out / "tone.wav", meter=METER_PYLOUDNORM)
+        self.assertEqual(rem["status"], "ok", msg=rem.get("error"))
+        self.assertLessEqual(
+            abs(float(str(rem["integrated_lufs"])) - TARGET_I),
+            TOLERANCE_LU,
+            msg=f"I={rem['integrated_lufs']} (target {TARGET_I} ± {TOLERANCE_LU})",
+        )
+
+    def test_short_file_and_silence_and_surround(self) -> None:
+        short = self.input_dir / "click.wav"
+        _generate_sine(short, volume_db=-6.0, duration=0.2)
+        short_row = measure_file(short, meter=METER_PYLOUDNORM)
+        self.assertEqual(short_row["status"], "ok", msg=short_row.get("error"))
+        self.assertGreater(float(str(short_row["integrated_lufs"])), -70.0)
+
+        silence = self.input_dir / "silence.wav"
+        _generate_silence(silence, duration=1.0)
+        silence_row = measure_file(silence, meter=METER_PYLOUDNORM)
+        self.assertEqual(silence_row["status"], "ok", msg=silence_row.get("error"))
+        self.assertEqual(silence_row["integrated_lufs"], "-70.0")
+
+        surround = WORK_ROOT / "surround.wav"
+        _generate_channels(surround, 6)
+        surround_row = measure_file(surround, meter=METER_PYLOUDNORM)
+        self.assertEqual(surround_row["status"], "error")
+        self.assertIn("pyloudnorm", str(surround_row["error"]))
+        self.assertEqual(surround_row["integrated_lufs"], "")
+        ffmpeg_surround = measure_file(surround, meter=METER_FFMPEG)
+        self.assertEqual(ffmpeg_surround["status"], "ok", msg=ffmpeg_surround.get("error"))
 
 
 if __name__ == "__main__":

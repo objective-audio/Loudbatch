@@ -1,2 +1,4 @@
-# Python 標準ライブラリのみを使用します。
+# 既定の ffmpeg メーターは Python 標準ライブラリだけで動きます。
+# --meter pyloudnorm を使うときに pyloudnorm が必要です。
 # 実行にはシステムに ffmpeg が必要です（macOS: brew install ffmpeg）。
+pyloudnorm>=0.1.1

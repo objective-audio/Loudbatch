@@ -7,8 +7,23 @@ from pathlib import Path
 
 from . import __version__
 from .io_utils import CSV_FIELDNAMES, NORMALIZE_COLUMN_KEYS, parse_column_map, require_ffmpeg
-from .measure import measure_directory
+from .measure import METER_FFMPEG, METERS, measure_directory
 from .normalize import normalize_directory
+
+
+def _meter_parent() -> argparse.ArgumentParser:
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument(
+        "--meter",
+        choices=METERS,
+        default=METER_FFMPEG,
+        help=(
+            "Integrated ラウドネスの計測方法（既定: ffmpeg の ebur128）。"
+            "pyloudnorm は mono / stereo / 3.0 / 5.0。"
+            "True Peak はどちらの場合も ffmpeg"
+        ),
+    )
+    return parent
 
 
 def _column_parent() -> argparse.ArgumentParser:
@@ -27,15 +42,16 @@ def _column_parent() -> argparse.ArgumentParser:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="loudbatch",
-        description="フォルダ内音声の Integrated ラウドネス計測と正規化（ffmpeg）",
+        description="フォルダ内音声の Integrated ラウドネス計測と正規化",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     column_parent = _column_parent()
+    meter_parent = _meter_parent()
 
     measure_p = sub.add_parser(
         "measure",
-        parents=[column_parent],
+        parents=[column_parent, meter_parent],
         help="Integrated ラウドネスを計測して CSV に書き出す",
     )
     measure_p.add_argument("input_dir", type=Path, help="音声ファイルが入ったフォルダ")
@@ -55,7 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     normalize_p = sub.add_parser(
         "normalize",
-        parents=[column_parent],
+        parents=[column_parent, meter_parent],
         help="CSV の目標 LUFS に正規化して別フォルダへ書き出す",
     )
     normalize_p.add_argument("input_dir", type=Path, help="音声ファイルが入ったフォルダ")
@@ -104,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
             output_csv,
             recursive=args.recursive,
             column_map=column_map,
+            meter=args.meter,
         )
         return 0
 
@@ -126,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
             reference_dir=reference_dir,
             recursive=args.recursive,
             column_map=column_map,
+            meter=args.meter,
         )
         return 0
 
