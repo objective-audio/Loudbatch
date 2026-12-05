@@ -1,6 +1,6 @@
 # Loudbatch
 
-フォルダ内の音声ファイルについて、ITU-R BS.1770 の **Integrated ラウドネス（LUFS）** を計測して CSV に書き出す CLI と、CSV で指定した目標 LUFS へ正規化して別フォルダへ書き出す CLI です。計測は [ffmpeg](https://ffmpeg.org/) の `ebur128`、正規化は計測結果に基づく `volume` ゲインを使います。
+フォルダ内の音声ファイルについて、ITU-R BS.1770 の **Integrated ラウドネス（LUFS）** を計測して CSV に書き出す CLI と、CSV で指定した目標 LUFS へ正規化して別フォルダへ書き出す CLI です。計測は [ffmpeg](https://ffmpeg.org/) の `ebur128`（既定）または [pyloudnorm](https://github.com/csteinmetz1/pyloudnorm) を `--meter` で選びます。正規化は計測結果に基づく `volume` ゲインを使います。True Peak はどちらのメーターでも ffmpeg の `ebur128` です。
 
 ## 前提
 
@@ -19,7 +19,11 @@ ffmpeg -version
 brew install ffmpeg
 ```
 
-外部 Python パッケージは不要です。
+既定の `ffmpeg` メーターに外部 Python パッケージは不要です。`pyloudnorm` メーターを使うときは、リポジトリ直下で次を実行します。
+
+```bash
+pip install -r requirements.txt
+```
 
 ## 使い方
 
@@ -30,9 +34,12 @@ brew install ffmpeg
 ```bash
 python -m loudbatch measure /path/to/audio_dir -o /path/to/out_dir
 python -m loudbatch measure /path/to/audio_dir -r -o /path/to/out_dir
+python -m loudbatch measure /path/to/audio_dir -o /path/to/out_dir --meter pyloudnorm
 python -m loudbatch measure /path/to/audio_dir -o /path/to/out_dir \
   --column filename=ファイル名 --column integrated_lufs=LUFS
 ```
+
+`--meter` は `ffmpeg`（既定）または `pyloudnorm` です。`pyloudnorm` が測れるチャンネル構成は mono、stereo、3.0、5.0 です（並びは L, R, C, Ls, Rs）。5.1 のように LFE を含むファイルは `status=error` になるので、その場合は `ffmpeg` を使います。
 
 `-o` に指定した別フォルダへ `loudbatch.csv` を書き出します（入力フォルダには書きません）。
 
@@ -56,9 +63,12 @@ CSV 列:
 ```bash
 python -m loudbatch normalize /path/to/audio_dir -o /path/to/out_dir --csv /path/to/loudbatch.csv --reference /path/to/reference_dir
 python -m loudbatch normalize /path/to/audio_dir -o /path/to/out_dir --csv /path/to/loudbatch.csv --reference /path/to/reference_dir -r
+python -m loudbatch normalize /path/to/audio_dir -o /path/to/out_dir --csv /path/to/loudbatch.csv --meter pyloudnorm
 python -m loudbatch normalize /path/to/audio_dir -o /path/to/out_dir --csv /path/to/targets.csv \
   --column filename=ファイル名 --column integrated_lufs=目標LUFS
 ```
+
+正規化時の入力計測にも、計測時と同じ `--meter` を指定します。メーターが違うと、同じファイルでも Integrated が小数第1位でずれることがあります。
 
 | 引数 | デフォルト | 意味 |
 | --- | --- | --- |
@@ -66,6 +76,7 @@ python -m loudbatch normalize /path/to/audio_dir -o /path/to/out_dir --csv /path
 | `--reference` | なし | レベルの基準になる音声フォルダ。`reference_duration` の比較元。拡張子なしのファイル名で照合 |
 | `-r` / `--recursive` | off | サブフォルダも対象 |
 | `--column` | なし | CSV 列名の置き換え（繰り返し可）。入力 CSV の目標列は `integrated_lufs`、結果 CSV の実測列は `input_lufs`（別名はそれぞれ別指定） |
+| `--meter` | `ffmpeg` | Integrated の計測方法。`ffmpeg`（ebur128）または `pyloudnorm`。`measure` でも同じ |
 
 照合は拡張子なしのファイル名です（既存 CSV に `.wav` などが付いていても読み込めます）。CSV に目標が無いファイルは書き出さず `status=error` になります。元ファイルは変更しません。相対パス構造を保ったまま出力フォルダへ書き出します。ピーク制限は行わないため、ブースト時は 0 dBFS を超えてクリップし得ます。
 
@@ -102,7 +113,7 @@ python -m unittest discover -s tests -v
 ## 補足
 
 - 0.4 秒以下のファイルは、計測時だけ末尾に無音を足して 0.5 秒にしてから Integrated を取ります。無音が混ざるため、ワンショット単体より静かめの値になります。正規化の書き出しは元の長さのままです。
-- 正規化は ebur128 で Integrated を計測し、CSV の目標との差を `volume` ゲインで適用します（ピーク制限なし。整数 PCM ではクリップし得ます）。
+- 正規化は選んだメーターで Integrated を計測し、CSV の目標との差を `volume` ゲインで適用します（ピーク制限なし。整数 PCM ではクリップし得ます）。True Peak の予測は `--meter` に関わらず ffmpeg の `ebur128` です。
 - ゲイン適用後にサンプルピーク / True Peak が 0 を超える場合は警告のみ（書き出しは継続）。`loudbatch_normalize.csv` の `sample_peak_status` / `true_peak_status` で確認できます。ピークを測定できなかった場合は `unknown` になります。
 - 長さの比較元は `--reference` の基準ファイルです。`reference_duration` はその長さ、`output_duration` は正規化後の長さです（どちらも秒、小数点以下3桁）。サンプルレートが同じときはフレーム数が一致するか、違うときは秒数の差が低い方の 1 サンプル以内かを見て、違う場合は `duration_status` が `diff`、判定できない場合は `unknown` です。違っていても書き出しは継続し、コンソールに警告します。`--reference` を付けないときはこの3列は空です。
 - リニア PCM は、元のコーデック（ビット深度など）・サンプルレート・チャンネル数をできるだけ継承します。

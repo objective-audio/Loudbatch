@@ -28,7 +28,7 @@ from .io_utils import (
     validate_linear_pcm,
     write_csv,
 )
-from .measure import measure_file
+from .measure import METER_FFMPEG, measure_file, resolve_meter
 
 _PCM_BASE_FROM_SAMPLE_FMT = {
     "u8": "pcm_u8",
@@ -227,6 +227,7 @@ def normalize_file(
     target_i: float,
     reference: Optional[Path] = None,
     compare_duration: bool = False,
+    meter: str = METER_FFMPEG,
 ) -> Dict[str, object]:
     row = _empty_normalize_row(src)
     row["target_lufs"] = format_lufs(target_i)
@@ -237,7 +238,7 @@ def normalize_file(
         row["error"] = pcm_error
         return row
 
-    measured = measure_file(src)
+    measured = measure_file(src, meter=meter)
     if measured["status"] != "ok":
         row["error"] = str(measured.get("error") or "計測に失敗しました")
         return row
@@ -321,7 +322,9 @@ def normalize_directory(
     reference_dir: Optional[Path] = None,
     recursive: bool = False,
     column_map: Optional[Mapping[str, str]] = None,
+    meter: str = METER_FFMPEG,
 ) -> List[Dict[str, object]]:
+    meter = resolve_meter(meter)
     targets = load_targets_csv(csv_path, column_map=column_map)
     references = (
         reference_files_by_stem(reference_dir, recursive=recursive)
@@ -343,6 +346,7 @@ def normalize_directory(
         return []
 
     output_dir.mkdir(parents=True, exist_ok=True)
+    print(f"メーター: {meter}")
     rows: List[Dict[str, object]] = []
     ok = 0
     failed = 0
@@ -368,6 +372,7 @@ def normalize_directory(
             target_i=target_i,
             reference=reference,
             compare_duration=compare_duration,
+            meter=meter,
         )
         rows.append(row)
         if row["status"] == "ok":

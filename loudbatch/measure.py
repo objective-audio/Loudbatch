@@ -1,8 +1,10 @@
-"""Integrated loudness measurement using ffmpeg ebur128."""
+"""Integrated loudness measurement using ffmpeg ebur128 or pyloudnorm."""
 
 from __future__ import annotations
 
+import math
 import re
+import subprocess
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional
 
@@ -12,10 +14,24 @@ from .io_utils import (
     format_lufs,
     iter_audio_files,
     print_summary,
+    probe_audio_stream,
+    require_ffmpeg,
     run_ffmpeg,
+    sample_rate_hz,
     validate_linear_pcm,
     write_csv,
 )
+
+METER_FFMPEG = "ffmpeg"
+METER_PYLOUDNORM = "pyloudnorm"
+METERS = (METER_FFMPEG, METER_PYLOUDNORM)
+
+# pyloudnorm channel gains are [L, R, C, Ls, Rs]. Layouts outside this set
+# (5.1 includes LFE in the 4th slot) would be weighted incorrectly.
+_PYLOUDNORM_LAYOUTS = {
+    3: {"3.0"},
+    5: {"5.0", "5.0(side)"},
+}
 
 # ebur128 Integrated needs a 400ms gating block; pad shorter files for measure only.
 EBUR128_MIN_DURATION = 0.4
@@ -59,33 +75,59 @@ def parse_ebur128(stderr: str) -> Dict[str, Optional[float]]:
     }
 
 
-def measure_file(path: Path) -> Dict[str, object]:
-    row: Dict[str, object] = {
+def resolve_meter(meter: str) -> str:
+    """Return a supported meter name. pyloudnorm must be installed when selected."""
+    if meter not in METERS:
+        names = " / ".join(METERS)
+        raise SystemExit(f"不明なメーターです: {meter}（{names}）")
+    if meter == METER_PYLOUDNORM:
+        require_pyloudnorm()
+    return meter
+
+
+def require_pyloudnorm() -> None:
+    try:
+        import pyloudnorm  # noqa: F401
+    except ImportError as exc:
+        raise SystemExit(
+            "pyloudnorm が見つかりません。`pip install -r requirements.txt` を実行してください。"
+        ) from exc
+
+
+def _empty_measure_row(path: Path) -> Dict[str, object]:
+    return {
         "filename": csv_filename(path),
         "integrated_lufs": "",
         "true_peak_db": "",
         "status": "error",
         "error": "",
     }
-    pcm_error = validate_linear_pcm(path)
-    if pcm_error:
-        row["error"] = pcm_error
-        return row
 
+
+def _run_ebur128(path: Path) -> subprocess.CompletedProcess[str]:
+    return run_ffmpeg(
+        [
+            "-hide_banner",
+            "-nostats",
+            "-i",
+            str(path),
+            "-af",
+            ebur128_filter(path),
+            "-f",
+            "null",
+            "-",
+        ]
+    )
+
+
+def _true_peak_value(parsed: Mapping[str, Optional[float]]) -> object:
+    true_peak = parsed["true_peak_db"]
+    return "" if true_peak is None else true_peak
+
+
+def _measure_ffmpeg(path: Path, row: Dict[str, object]) -> Dict[str, object]:
     try:
-        result = run_ffmpeg(
-            [
-                "-hide_banner",
-                "-nostats",
-                "-i",
-                str(path),
-                "-af",
-                ebur128_filter(path),
-                "-f",
-                "null",
-                "-",
-            ]
-        )
+        result = _run_ebur128(path)
     except OSError as exc:
         row["error"] = str(exc)
         return row
@@ -99,9 +141,150 @@ def measure_file(path: Path) -> Dict[str, object]:
         return row
 
     row["integrated_lufs"] = format_lufs(integrated)
-    row["true_peak_db"] = "" if parsed["true_peak_db"] is None else parsed["true_peak_db"]
+    row["true_peak_db"] = _true_peak_value(parsed)
     row["status"] = "ok"
     return row
+
+
+def _channel_layout(stream: Mapping[str, object]) -> str:
+    raw = stream.get("channel_layout")
+    if raw in (None, "", "N/A"):
+        return ""
+    return str(raw).strip().lower()
+
+
+def pyloudnorm_channel_error(channels: int, layout: str) -> Optional[str]:
+    """Return an error when the file is outside pyloudnorm's L/R/C/Ls/Rs gains."""
+    name = layout.strip().lower()
+    if channels in (1, 2):
+        return None
+    allowed = _PYLOUDNORM_LAYOUTS.get(channels, set())
+    if name in allowed:
+        return None
+    shown = name or "不明"
+    return (
+        "pyloudnorm はこのチャンネル構成に対応していません"
+        f"（{shown}, {channels} ch）。"
+        "対応は mono / stereo / 3.0 / 5.0 です。ffmpeg メーターを使ってください。"
+    )
+
+
+def _decode_float64(path: Path):
+    """Decode linear PCM to float64 samples in the range used by pyloudnorm."""
+    import numpy as np
+
+    stream = probe_audio_stream(path)
+    if not stream:
+        raise ValueError("音声ストリームを取得できませんでした")
+    rate = sample_rate_hz(stream)
+    channels_raw = stream.get("channels")
+    try:
+        channels = int(channels_raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        channels = 0
+    if rate is None or channels < 1:
+        raise ValueError("サンプルレートまたはチャンネル数を取得できませんでした")
+
+    layout_error = pyloudnorm_channel_error(channels, _channel_layout(stream))
+    if layout_error:
+        raise ValueError(layout_error)
+
+    ffmpeg = require_ffmpeg()
+    result = subprocess.run(
+        [
+            ffmpeg,
+            "-hide_banner",
+            "-nostats",
+            "-i",
+            str(path),
+            "-f",
+            "f32le",
+            "-acodec",
+            "pcm_f32le",
+            "pipe:1",
+        ],
+        capture_output=True,
+    )
+    if result.returncode != 0 or not result.stdout:
+        detail = (result.stderr or b"").decode("utf-8", errors="replace").strip()
+        tail = detail[-500:] if detail else f"exit {result.returncode}"
+        raise ValueError(f"音声のデコードに失敗しました: {tail}")
+
+    raw = np.frombuffer(result.stdout, dtype="<f4")
+    if raw.size % channels != 0:
+        raise ValueError("デコードしたサンプル数がチャンネル数と合いません")
+    audio = raw.astype(np.float64, copy=False)
+    if channels == 1:
+        audio = audio.reshape(-1)
+    else:
+        audio = audio.reshape(-1, channels)
+    if audio.shape[0] == 0:
+        raise ValueError("音声サンプルを取得できませんでした")
+    return audio, rate
+
+
+def _pad_short_audio(audio, rate: int):
+    """Match ebur128: files of 0.4 s or shorter are padded with silence to 0.5 s."""
+    import numpy as np
+
+    if audio.shape[0] > EBUR128_MIN_DURATION * rate:
+        return audio
+    target = int(round(EBUR128_PAD_WHOLE_DUR * rate))
+    pad = target - int(audio.shape[0])
+    if pad <= 0:
+        return audio
+    if audio.ndim == 1:
+        return np.pad(audio, (0, pad))
+    return np.pad(audio, ((0, pad), (0, 0)))
+
+
+def _measure_pyloudnorm(path: Path, row: Dict[str, object]) -> Dict[str, object]:
+    try:
+        import pyloudnorm as pyln
+    except ImportError:
+        row["error"] = (
+            "pyloudnorm が見つかりません。`pip install -r requirements.txt` を実行してください。"
+        )
+        return row
+
+    try:
+        audio, rate = _decode_float64(path)
+        audio = _pad_short_audio(audio, rate)
+        integrated = float(pyln.Meter(rate).integrated_loudness(audio))
+    except OSError as exc:
+        row["error"] = str(exc)
+        return row
+    except ValueError as exc:
+        row["error"] = str(exc)
+        return row
+
+    # Silence falls through the absolute gate and comes back as -inf / NaN.
+    # ebur128 reports that floor as -70.0 LUFS.
+    if not math.isfinite(integrated):
+        integrated = -70.0
+
+    row["integrated_lufs"] = format_lufs(integrated)
+    try:
+        peak_result = _run_ebur128(path)
+    except OSError as exc:
+        row["error"] = str(exc)
+        return row
+    parsed = parse_ebur128(peak_result.stderr or "")
+    row["true_peak_db"] = _true_peak_value(parsed)
+    row["status"] = "ok"
+    return row
+
+
+def measure_file(path: Path, meter: str = METER_FFMPEG) -> Dict[str, object]:
+    meter = resolve_meter(meter)
+    row = _empty_measure_row(path)
+    pcm_error = validate_linear_pcm(path)
+    if pcm_error:
+        row["error"] = pcm_error
+        return row
+    if meter == METER_PYLOUDNORM:
+        return _measure_pyloudnorm(path, row)
+    return _measure_ffmpeg(path, row)
 
 
 def measure_directory(
@@ -110,7 +293,9 @@ def measure_directory(
     *,
     recursive: bool = False,
     column_map: Optional[Mapping[str, str]] = None,
+    meter: str = METER_FFMPEG,
 ) -> List[Dict[str, object]]:
+    meter = resolve_meter(meter)
     files = iter_audio_files(input_dir, recursive=recursive)
     if not files:
         print(f"音声ファイルが見つかりません: {input_dir}")
@@ -118,12 +303,13 @@ def measure_directory(
         print_summary("measure", 0, 0)
         return []
 
+    print(f"メーター: {meter}")
     rows: List[Dict[str, object]] = []
     ok = 0
     failed = 0
     for path in files:
         print(f"計測中: {path.name}")
-        row = measure_file(path)
+        row = measure_file(path, meter=meter)
         rows.append(row)
         if row["status"] == "ok":
             ok += 1
