@@ -12,8 +12,10 @@ import sys
 import unittest
 from pathlib import Path
 
+from loudbatch.duration import duration_directory
 from loudbatch.io_utils import (
     CSV_FIELDNAMES,
+    DURATION_CSV_FIELDNAMES,
     NORMALIZE_COLUMN_KEYS,
     NORMALIZE_CSV_FIELDNAMES,
     csv_filename,
@@ -167,6 +169,37 @@ class MeterOptionTests(unittest.TestCase):
             ]
         )
         self.assertEqual(normalize_args.meter, METER_APPLE)
+
+    def test_duration_requires_reference(self) -> None:
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                build_parser().parse_args(["duration", "in", "-o", "out"])
+
+    def test_duration_accepts_normalize_style_args(self) -> None:
+        args = build_parser().parse_args(
+            [
+                "duration",
+                "in",
+                "-o",
+                "out",
+                "--reference",
+                "ref",
+                "-r",
+                "--column",
+                "filename=ファイル名",
+                "--column",
+                "duration_status=長さ",
+            ]
+        )
+        self.assertEqual(args.command, "duration")
+        self.assertEqual(args.input_dir, Path("in"))
+        self.assertEqual(args.output, Path("out"))
+        self.assertEqual(args.reference, Path("ref"))
+        self.assertTrue(args.recursive)
+        self.assertEqual(
+            args.columns,
+            ["filename=ファイル名", "duration_status=長さ"],
+        )
 
     def test_rejects_unknown_meter(self) -> None:
         with self.assertRaises(SystemExit):
@@ -1249,6 +1282,72 @@ class ReferenceDurationTests(unittest.TestCase):
         self.assertEqual(other["reference_duration"], "")
         self.assertEqual(other["duration_status"], "unknown")
         self.assertRegex(str(other["output_duration"]), r"^\d+\.\d{3}$")
+
+
+@unittest.skipUnless(_ffmpeg_available(), "ffmpeg が PATH 上にありません")
+class DurationDirectoryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        _clean_work_root()
+        self.reference_dir = WORK_ROOT / "duration_reference"
+        self.input_dir = WORK_ROOT / "duration_input"
+        self.output_dir = WORK_ROOT / "duration_out"
+        _generate_sine(self.reference_dir / "tone.wav", volume_db=-6.0, duration=0.2)
+        _generate_sine(self.input_dir / "tone.wav", volume_db=-12.0, duration=1.0)
+        _generate_sine(self.reference_dir / "match.wav", volume_db=-6.0, duration=1.0)
+        _generate_sine(self.input_dir / "match.wav", volume_db=-12.0, duration=1.0)
+        _generate_sine(self.input_dir / "other.wav", volume_db=-12.0, duration=1.0)
+
+    def tearDown(self) -> None:
+        _clean_work_root()
+
+    def test_compares_lengths_and_writes_csv_without_audio(self) -> None:
+        rows = duration_directory(
+            self.input_dir,
+            self.output_dir,
+            reference_dir=self.reference_dir,
+        )
+        self.assertEqual(len(rows), 3)
+        by_name = {str(row["filename"]): row for row in rows}
+        self.assertEqual(by_name["tone"]["status"], "ok")
+        self.assertEqual(by_name["tone"]["reference_duration"], "0.200")
+        self.assertEqual(by_name["tone"]["output_duration"], "1.000")
+        self.assertEqual(by_name["tone"]["duration_status"], "diff")
+        self.assertEqual(by_name["match"]["status"], "ok")
+        self.assertEqual(by_name["match"]["reference_duration"], "1.000")
+        self.assertEqual(by_name["match"]["output_duration"], "1.000")
+        self.assertEqual(by_name["match"]["duration_status"], "")
+        self.assertEqual(by_name["other"]["status"], "ok")
+        self.assertEqual(by_name["other"]["reference_duration"], "")
+        self.assertEqual(by_name["other"]["duration_status"], "unknown")
+        self.assertRegex(str(by_name["other"]["output_duration"]), r"^\d+\.\d{3}$")
+
+        duration_csv = self.output_dir / "loudbatch_duration.csv"
+        self.assertTrue(duration_csv.is_file())
+        csv_rows = _rows_by_filename(
+            duration_csv,
+            fieldnames=list(DURATION_CSV_FIELDNAMES),
+        )
+        self.assertEqual(csv_rows["tone"]["duration_status"], "diff")
+        written = [path.name for path in self.output_dir.iterdir()]
+        self.assertEqual(written, ["loudbatch_duration.csv"])
+
+    def test_column_map_renames_duration_headers(self) -> None:
+        column_map = {"filename": "ファイル名", "duration_status": "長さ"}
+        duration_directory(
+            self.input_dir,
+            self.output_dir,
+            reference_dir=self.reference_dir,
+            column_map=column_map,
+        )
+        headers = mapped_fieldnames(DURATION_CSV_FIELDNAMES, column_map)
+        by_name = _rows_by_filename(
+            self.output_dir / "loudbatch_duration.csv",
+            fieldnames=headers,
+            filename_key="ファイル名",
+        )
+        self.assertEqual(by_name["tone"]["長さ"], "diff")
+        self.assertEqual(by_name["match"]["長さ"], "")
+        self.assertEqual(by_name["other"]["長さ"], "unknown")
 
 
 def _generate_channels(dst: Path, channels: int) -> None:

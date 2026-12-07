@@ -1,4 +1,4 @@
-"""Command-line interface for loudness measure / normalize."""
+"""Command-line interface for loudness measure / normalize and duration compare."""
 
 from __future__ import annotations
 
@@ -6,7 +6,14 @@ import argparse
 from pathlib import Path
 
 from . import __version__
-from .io_utils import CSV_FIELDNAMES, NORMALIZE_COLUMN_KEYS, parse_column_map, require_ffmpeg
+from .duration import duration_directory
+from .io_utils import (
+    CSV_FIELDNAMES,
+    DURATION_CSV_FIELDNAMES,
+    NORMALIZE_COLUMN_KEYS,
+    parse_column_map,
+    require_ffmpeg,
+)
 from .measure import METER_FFMPEG, METERS, measure_directory
 from .normalize import normalize_directory
 
@@ -43,7 +50,7 @@ def _column_parent() -> argparse.ArgumentParser:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="loudbatch",
-        description="フォルダ内音声の Integrated ラウドネス計測と正規化",
+        description="フォルダ内音声の Integrated ラウドネス計測、正規化、長さの比較",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -101,6 +108,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="サブフォルダも再帰的に走査する",
     )
 
+    duration_p = sub.add_parser(
+        "duration",
+        parents=[column_parent],
+        help="基準フォルダと長さを比較して CSV に書き出す",
+    )
+    duration_p.add_argument("input_dir", type=Path, help="比較する音声ファイルが入ったフォルダ")
+    duration_p.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        required=True,
+        help="CSV を書き出す出力フォルダ（入力とは別フォルダ）",
+    )
+    duration_p.add_argument(
+        "--reference",
+        type=Path,
+        required=True,
+        help="長さの基準になる音声フォルダ（拡張子なしのファイル名で照合）",
+    )
+    duration_p.add_argument(
+        "-r",
+        "--recursive",
+        action="store_true",
+        help="サブフォルダも再帰的に走査する",
+    )
+
     return parser
 
 
@@ -145,6 +178,24 @@ def main(argv: list[str] | None = None) -> int:
             recursive=args.recursive,
             column_map=column_map,
             meter=args.meter,
+        )
+        return 0
+
+    if args.command == "duration":
+        input_dir = args.input_dir.expanduser().resolve()
+        output_dir = args.output.expanduser().resolve()
+        if output_dir == input_dir:
+            parser.error("出力フォルダは入力フォルダと別にしてください（元ファイルを保持します）")
+        reference_dir = args.reference.expanduser().resolve()
+        if reference_dir == output_dir:
+            parser.error("基準フォルダは出力フォルダと別にしてください")
+        column_map = parse_column_map(args.columns, DURATION_CSV_FIELDNAMES)
+        duration_directory(
+            input_dir,
+            output_dir,
+            reference_dir=reference_dir,
+            recursive=args.recursive,
+            column_map=column_map,
         )
         return 0
 
