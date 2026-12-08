@@ -54,6 +54,15 @@ NORMALIZE_COLUMN_KEYS = list(
     dict.fromkeys(["integrated_lufs", *NORMALIZE_CSV_FIELDNAMES])
 )
 
+DURATION_CSV_FIELDNAMES = [
+    "filename",
+    "status",
+    "error",
+    "reference_duration",
+    "output_duration",
+    "duration_status",
+]
+
 
 def format_lufs(value: float) -> str:
     return f"{value:.1f}"

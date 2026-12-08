@@ -1,6 +1,6 @@
 # Loudbatch
 
-フォルダ内の音声ファイルについて、ITU-R BS.1770 の **Integrated ラウドネス（LUFS）** を計測して CSV に書き出す CLI と、CSV で指定した目標 LUFS へ正規化して別フォルダへ書き出す CLI です。計測は [ffmpeg](https://ffmpeg.org/) の `ebur128`（既定）、[pyloudnorm](https://github.com/csteinmetz1/pyloudnorm)、または macOS 27 の Music Understanding（`--meter apple`）を `--meter` で選びます。正規化は計測結果に基づく `volume` ゲインを使います。True Peak はどのメーターでも ffmpeg の `ebur128` です。
+フォルダ内の音声ファイルについて、ITU-R BS.1770 の **Integrated ラウドネス（LUFS）** を計測して CSV に書き出す CLI と、CSV で指定した目標 LUFS へ正規化して別フォルダへ書き出す CLI です。基準フォルダとの長さ比較も、正規化せずに CSV へ書き出せます。計測は [ffmpeg](https://ffmpeg.org/) の `ebur128`（既定）、[pyloudnorm](https://github.com/csteinmetz1/pyloudnorm)、または macOS 27 の Music Understanding（`--meter apple`）を `--meter` で選びます。正規化は計測結果に基づく `volume` ゲインを使います。True Peak はどのメーターでも ffmpeg の `ebur128` です。
 
 ## 前提
 
@@ -99,6 +99,34 @@ python -m loudbatch normalize /path/to/audio_dir -o /path/to/out_dir --csv /path
 | `duration_status` | 基準と出力の長さが違うと `diff`、判定できないと `unknown`（一致は空）。サンプルレートが同じときはフレーム数の一致、違うときは秒数の差が低い方の 1 サンプル以内なら一致。`--reference` が無いときは空 |
 | `sample_peak_status` | サンプルピークが 0 dBFS 超なら `over`、計測不能なら `unknown`（未超過は空） |
 | `true_peak_status` | True Peak が 0 dBTP 超なら `over`、計測不能なら `unknown`（未超過は空） |
+
+### 長さの比較（正規化なし）
+
+normalize の `--reference` と同じ照合で、入力フォルダと基準フォルダの長さだけを比べます。音声は書き出さず、`-o` の `loudbatch_duration.csv` に結果を書きます。比較する側の長さは `output_duration` です。
+
+```bash
+python -m loudbatch duration /path/to/audio_dir -o /path/to/out_dir --reference /path/to/reference_dir
+python -m loudbatch duration /path/to/audio_dir -o /path/to/out_dir --reference /path/to/reference_dir -r \
+  --column filename=ファイル名 --column duration_status=長さ
+```
+
+| 引数 | デフォルト | 意味 |
+| --- | --- | --- |
+| `--reference` | （必須） | 長さの基準になる音声フォルダ。`reference_duration` の比較元。拡張子なしのファイル名で照合 |
+| `-o` / `--output` | （必須） | `loudbatch_duration.csv` を書き出すフォルダ（入力とは別） |
+| `-r` / `--recursive` | off | 入力と基準のサブフォルダも対象 |
+| `--column` | なし | 結果 CSV の列名置き換え（繰り返し可） |
+
+| 列 | 内容 |
+| --- | --- |
+| `filename` | 拡張子なしのファイル名 |
+| `status` | `ok` / `error` |
+| `error` | 失敗時のメッセージ |
+| `reference_duration` | 基準ファイルの長さ（秒、小数点以下3桁）。無い、または読めないときは空 |
+| `output_duration` | 入力ファイルの長さ（秒、小数点以下3桁）。読めなかったときは空 |
+| `duration_status` | 基準と入力の長さが違うと `diff`、判定できないと `unknown`（一致は空）。判定は normalize と同じ |
+
+長さが違う、または比較できない場合も `status` は `ok` のまま、コンソールに警告を出します。リニア PCM でないファイルは `status=error` です。
 
 ## 対応拡張子
 
