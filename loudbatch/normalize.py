@@ -250,12 +250,12 @@ def normalize_file(
         return row
 
     if not math.isfinite(integrated):
-        row["error"] = "invalid integrated"
+        row["error"] = "nonfinite integrated"
         return row
 
     # ebur128 absolute gate floor; pure silence typically reports -70.0 LUFS
     if integrated <= -70.0:
-        row["error"] = "invalid integrated"
+        row["error"] = "silent integrated"
         return row
 
     gain_db = target_i - integrated
@@ -299,7 +299,7 @@ def normalize_file(
         ]
     )
     if result.returncode != 0 or not dst.is_file():
-        row["error"] = "ffmpeg failed"
+        row["error"] = "ffmpeg normalize failed"
         return row
 
     if compare_duration:

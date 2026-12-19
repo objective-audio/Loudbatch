@@ -191,13 +191,13 @@ def _measure_ffmpeg(path: Path, row: Dict[str, object]) -> Dict[str, object]:
     try:
         result = _run_ebur128(path)
     except OSError:
-        row["error"] = "ffmpeg failed"
+        row["error"] = "ffmpeg measure failed"
         return row
 
     parsed = parse_ebur128(result.stderr or "")
     integrated = parsed["integrated_lufs"]
     if integrated is None:
-        row["error"] = "ffmpeg failed"
+        row["error"] = "ffmpeg measure parse failed"
         return row
 
     row["integrated_lufs"] = format_lufs(integrated)
@@ -230,7 +230,7 @@ def _decode_float64(path: Path):
 
     stream = probe_audio_stream(path)
     if not stream:
-        raise ValueError("no audio stream")
+        raise ValueError("ffprobe failed")
     rate = sample_rate_hz(stream)
     channels_raw = stream.get("channels")
     try:
@@ -261,7 +261,7 @@ def _decode_float64(path: Path):
         capture_output=True,
     )
     if result.returncode != 0 or not result.stdout:
-        raise ValueError("ffmpeg failed")
+        raise ValueError("ffmpeg decode failed")
 
     raw = np.frombuffer(result.stdout, dtype="<f4")
     if raw.size % channels != 0:
@@ -303,7 +303,7 @@ def _measure_pyloudnorm(path: Path, row: Dict[str, object]) -> Dict[str, object]
         audio = _pad_short_audio(audio, rate)
         integrated = float(pyln.Meter(rate).integrated_loudness(audio))
     except OSError:
-        row["error"] = "ffmpeg failed"
+        row["error"] = "ffmpeg decode start failed"
         return row
     except ValueError as exc:
         row["error"] = str(exc)
@@ -322,7 +322,7 @@ def _attach_ffmpeg_true_peak(path: Path, row: Dict[str, object]) -> Dict[str, ob
     try:
         peak_result = _run_ebur128(path)
     except OSError:
-        row["error"] = "ffmpeg failed"
+        row["error"] = "ffmpeg peak failed"
         return row
     parsed = parse_ebur128(peak_result.stderr or "")
     row["true_peak_db"] = _true_peak_value(parsed)
@@ -342,13 +342,13 @@ def _measure_apple(path: Path, row: Dict[str, object]) -> Dict[str, object]:
         row["error"] = "apple failed"
         return row
     if result.returncode != 0:
-        row["error"] = "apple failed"
+        row["error"] = "apple measure failed"
         return row
     try:
         payload = json.loads(result.stdout)
         integrated = float(payload["integrated_lufs"])
     except (json.JSONDecodeError, KeyError, TypeError, ValueError):
-        row["error"] = "apple failed"
+        row["error"] = "apple parse failed"
         return row
     if not math.isfinite(integrated):
         integrated = -70.0
