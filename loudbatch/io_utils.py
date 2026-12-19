@@ -229,16 +229,16 @@ def validate_linear_pcm(path: Path) -> Optional[str]:
     """Return an error message if the file is not linear PCM; otherwise None."""
     ext = path.suffix.lower()
     if ext not in PCM_EXTENSIONS:
-        return f"リニアPCM以外の形式はサポートしていません ({ext})"
+        return f"unsupported format ({ext})"
 
     stream = probe_audio_stream(path)
     if not stream:
-        return "音声ストリームを取得できませんでした"
+        return "no audio stream"
 
     codec_name = str(stream.get("codec_name") or "")
     if not codec_name.startswith("pcm_"):
         label = codec_name or "unknown"
-        return f"リニアPCM以外のコーデックはサポートしていません ({label})"
+        return f"unsupported codec ({label})"
     return None
 
 

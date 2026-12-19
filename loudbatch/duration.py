@@ -65,7 +65,7 @@ def compare_duration_file(
 
     src_stream, src_seconds = _probe_duration(src)
     if src_stream is None or src_seconds is None:
-        row["error"] = "長さを取得できませんでした"
+        row["error"] = "duration unavailable"
         return row
 
     row["output_duration"] = src_seconds
