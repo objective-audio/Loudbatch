@@ -216,8 +216,7 @@ class MeterOptionTests(unittest.TestCase):
         surround = pyloudnorm_channel_error(6, "5.1")
         self.assertIsNotNone(surround)
         assert surround is not None
-        self.assertIn("5.1", surround)
-        self.assertIn("ffmpeg", surround)
+        self.assertEqual(surround, "unsupported layout")
         quad = pyloudnorm_channel_error(4, "quad")
         self.assertIsNotNone(quad)
 
@@ -265,7 +264,7 @@ class ValidateLinearPcmTests(unittest.TestCase):
         self.assertIsNotNone(err)
         assert err is not None
         self.assertIn(".mp3", err)
-        self.assertIn("リニアPCM以外の形式", err)
+        self.assertIn("unsupported format", err)
 
 
 def _generate_silence(dst: Path, *, duration: float = 3.0) -> None:
@@ -360,7 +359,7 @@ class LoadTargetsCsvTests(unittest.TestCase):
                     "filename": "bad.wav",
                     "integrated_lufs": "",
                     "status": "error",
-                    "error": "計測に失敗しました",
+                    "error": "measure failed",
                 },
             ],
         )
@@ -473,7 +472,7 @@ class LoadTargetsCsvTests(unittest.TestCase):
                     "filename": "bad.wav",
                     "integrated_lufs": -12.0,
                     "status": "error",
-                    "error": "計測に失敗しました",
+                    "error": "measure failed",
                 },
             ],
             column_map={"status": "状態"},
@@ -826,7 +825,7 @@ class MissingCsvTargetTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["filename"], "tone")
         self.assertEqual(rows[0]["status"], "error")
-        self.assertIn("目標値", str(rows[0]["error"]))
+        self.assertIn("missing target", str(rows[0]["error"]))
         self.assertEqual(rows[0]["reference_duration"], "")
         self.assertEqual(rows[0]["output_duration"], "")
         self.assertEqual(rows[0]["duration_status"], "")
@@ -1457,7 +1456,7 @@ class PyloudnormMeterTests(unittest.TestCase):
         _generate_channels(surround, 6)
         surround_row = measure_file(surround, meter=METER_PYLOUDNORM)
         self.assertEqual(surround_row["status"], "error")
-        self.assertIn("pyloudnorm", str(surround_row["error"]))
+        self.assertIn("unsupported layout", str(surround_row["error"]))
         self.assertEqual(surround_row["integrated_lufs"], "")
         ffmpeg_surround = measure_file(surround, meter=METER_FFMPEG)
         self.assertEqual(ffmpeg_surround["status"], "ok", msg=ffmpeg_surround.get("error"))

@@ -240,22 +240,22 @@ def normalize_file(
 
     measured = measure_file(src, meter=meter)
     if measured["status"] != "ok":
-        row["error"] = str(measured.get("error") or "計測に失敗しました")
+        row["error"] = str(measured.get("error") or "measure failed")
         return row
 
     try:
         integrated = float(measured["integrated_lufs"])  # type: ignore[arg-type]
     except (TypeError, ValueError):
-        row["error"] = "Integrated ラウドネスを取得できませんでした"
+        row["error"] = "missing integrated"
         return row
 
     if not math.isfinite(integrated):
-        row["error"] = "Integrated ラウドネスが無効です（無音など）"
+        row["error"] = "invalid integrated"
         return row
 
     # ebur128 absolute gate floor; pure silence typically reports -70.0 LUFS
     if integrated <= -70.0:
-        row["error"] = "Integrated ラウドネスが無効です（無音など）"
+        row["error"] = "invalid integrated"
         return row
 
     gain_db = target_i - integrated
@@ -299,8 +299,7 @@ def normalize_file(
         ]
     )
     if result.returncode != 0 or not dst.is_file():
-        detail = (result.stderr or result.stdout or f"exit {result.returncode}").strip()[-500:]
-        row["error"] = detail
+        row["error"] = "ffmpeg failed"
         return row
 
     if compare_duration:
@@ -359,7 +358,7 @@ def normalize_directory(
         reference = references.get(csv_filename(src))
         if target_i is None:
             row = _empty_normalize_row(src)
-            row["error"] = "CSV に目標値がありません"
+            row["error"] = "missing target"
             if reference is not None:
                 _fill_reference_duration(row, reference)
             rows.append(row)

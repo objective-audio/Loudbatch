@@ -190,16 +190,14 @@ def _true_peak_value(parsed: Mapping[str, Optional[float]]) -> object:
 def _measure_ffmpeg(path: Path, row: Dict[str, object]) -> Dict[str, object]:
     try:
         result = _run_ebur128(path)
-    except OSError as exc:
-        row["error"] = str(exc)
+    except OSError:
+        row["error"] = "ffmpeg failed"
         return row
 
     parsed = parse_ebur128(result.stderr or "")
     integrated = parsed["integrated_lufs"]
     if integrated is None:
-        detail = (result.stderr or result.stdout or "").strip()
-        tail = detail[-500:] if detail else f"exit {result.returncode}"
-        row["error"] = f"ebur128 の結果を解析できませんでした: {tail}"
+        row["error"] = "ffmpeg failed"
         return row
 
     row["integrated_lufs"] = format_lufs(integrated)
@@ -223,12 +221,7 @@ def pyloudnorm_channel_error(channels: int, layout: str) -> Optional[str]:
     allowed = _PYLOUDNORM_LAYOUTS.get(channels, set())
     if name in allowed:
         return None
-    shown = name or "不明"
-    return (
-        "pyloudnorm はこのチャンネル構成に対応していません"
-        f"（{shown}, {channels} ch）。"
-        "対応は mono / stereo / 3.0 / 5.0 です。ffmpeg メーターを使ってください。"
-    )
+    return "unsupported layout"
 
 
 def _decode_float64(path: Path):
@@ -237,7 +230,7 @@ def _decode_float64(path: Path):
 
     stream = probe_audio_stream(path)
     if not stream:
-        raise ValueError("音声ストリームを取得できませんでした")
+        raise ValueError("no audio stream")
     rate = sample_rate_hz(stream)
     channels_raw = stream.get("channels")
     try:
@@ -245,7 +238,7 @@ def _decode_float64(path: Path):
     except (TypeError, ValueError):
         channels = 0
     if rate is None or channels < 1:
-        raise ValueError("サンプルレートまたはチャンネル数を取得できませんでした")
+        raise ValueError("missing stream info")
 
     layout_error = pyloudnorm_channel_error(channels, _channel_layout(stream))
     if layout_error:
@@ -268,20 +261,18 @@ def _decode_float64(path: Path):
         capture_output=True,
     )
     if result.returncode != 0 or not result.stdout:
-        detail = (result.stderr or b"").decode("utf-8", errors="replace").strip()
-        tail = detail[-500:] if detail else f"exit {result.returncode}"
-        raise ValueError(f"音声のデコードに失敗しました: {tail}")
+        raise ValueError("ffmpeg failed")
 
     raw = np.frombuffer(result.stdout, dtype="<f4")
     if raw.size % channels != 0:
-        raise ValueError("デコードしたサンプル数がチャンネル数と合いません")
+        raise ValueError("decode failed")
     audio = raw.astype(np.float64, copy=False)
     if channels == 1:
         audio = audio.reshape(-1)
     else:
         audio = audio.reshape(-1, channels)
     if audio.shape[0] == 0:
-        raise ValueError("音声サンプルを取得できませんでした")
+        raise ValueError("empty audio")
     return audio, rate
 
 
@@ -304,17 +295,15 @@ def _measure_pyloudnorm(path: Path, row: Dict[str, object]) -> Dict[str, object]
     try:
         import pyloudnorm as pyln
     except ImportError:
-        row["error"] = (
-            "pyloudnorm が見つかりません。`pip install -r requirements.txt` を実行してください。"
-        )
+        row["error"] = "pyloudnorm missing"
         return row
 
     try:
         audio, rate = _decode_float64(path)
         audio = _pad_short_audio(audio, rate)
         integrated = float(pyln.Meter(rate).integrated_loudness(audio))
-    except OSError as exc:
-        row["error"] = str(exc)
+    except OSError:
+        row["error"] = "ffmpeg failed"
         return row
     except ValueError as exc:
         row["error"] = str(exc)
@@ -332,8 +321,8 @@ def _measure_pyloudnorm(path: Path, row: Dict[str, object]) -> Dict[str, object]
 def _attach_ffmpeg_true_peak(path: Path, row: Dict[str, object]) -> Dict[str, object]:
     try:
         peak_result = _run_ebur128(path)
-    except OSError as exc:
-        row["error"] = str(exc)
+    except OSError:
+        row["error"] = "ffmpeg failed"
         return row
     parsed = parse_ebur128(peak_result.stderr or "")
     row["true_peak_db"] = _true_peak_value(parsed)
@@ -349,20 +338,17 @@ def _measure_apple(path: Path, row: Dict[str, object]) -> Dict[str, object]:
             capture_output=True,
             text=True,
         )
-    except OSError as exc:
-        row["error"] = str(exc)
+    except OSError:
+        row["error"] = "apple failed"
         return row
     if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()
-        row["error"] = detail[-500:] if detail else f"exit {result.returncode}"
+        row["error"] = "apple failed"
         return row
     try:
         payload = json.loads(result.stdout)
         integrated = float(payload["integrated_lufs"])
     except (json.JSONDecodeError, KeyError, TypeError, ValueError):
-        detail = (result.stdout or "").strip()
-        tail = detail[-500:] if detail else "空の出力"
-        row["error"] = f"Music Understanding の結果を解析できませんでした: {tail}"
+        row["error"] = "apple failed"
         return row
     if not math.isfinite(integrated):
         integrated = -70.0
