@@ -15,7 +15,7 @@ from .io_utils import (
     require_ffmpeg,
 )
 from .measure import METER_FFMPEG, METERS, measure_directory
-from .normalize import normalize_directory
+from .normalize import kept_root_output_dir, normalize_directory
 
 
 def _meter_parent() -> argparse.ArgumentParser:
@@ -107,6 +107,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="サブフォルダも再帰的に走査する",
     )
+    normalize_p.add_argument(
+        "--keep-root",
+        action="store_true",
+        help="入力フォルダ名を出力先の直下に残す",
+    )
 
     duration_p = sub.add_parser(
         "duration",
@@ -161,13 +166,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "normalize":
         input_dir = args.input_dir.expanduser().resolve()
         output_dir = args.output.expanduser().resolve()
-        if output_dir == input_dir:
+        dest_dir = kept_root_output_dir(
+            output_dir, input_dir, keep_root=args.keep_root
+        )
+        if output_dir == input_dir or dest_dir.resolve() == input_dir:
             parser.error("出力フォルダは入力フォルダと別にしてください（元ファイルを保持します）")
         csv_path = args.csv.expanduser().resolve()
         reference_dir = None
         if args.reference is not None:
             reference_dir = args.reference.expanduser().resolve()
-            if reference_dir == output_dir:
+            if reference_dir == dest_dir.resolve():
                 parser.error("基準フォルダは出力フォルダと別にしてください")
         column_map = parse_column_map(args.columns, NORMALIZE_COLUMN_KEYS)
         normalize_directory(
@@ -176,6 +184,7 @@ def main(argv: list[str] | None = None) -> int:
             csv_path=csv_path,
             reference_dir=reference_dir,
             recursive=args.recursive,
+            keep_root=args.keep_root,
             column_map=column_map,
             meter=args.meter,
         )

@@ -66,6 +66,7 @@ CSV 列:
 ```bash
 python -m loudbatch normalize /path/to/audio_dir -o /path/to/out_dir --csv /path/to/loudbatch.csv --reference /path/to/reference_dir
 python -m loudbatch normalize /path/to/audio_dir -o /path/to/out_dir --csv /path/to/loudbatch.csv --reference /path/to/reference_dir -r
+python -m loudbatch normalize /path/to/audio_dir -o /path/to/out_dir --csv /path/to/loudbatch.csv --keep-root
 python -m loudbatch normalize /path/to/audio_dir -o /path/to/out_dir --csv /path/to/loudbatch.csv --meter pyloudnorm
 python -m loudbatch normalize /path/to/audio_dir -o /path/to/out_dir --csv /path/to/loudbatch.csv --meter apple
 python -m loudbatch normalize /path/to/audio_dir -o /path/to/out_dir --csv /path/to/targets.csv \
@@ -79,12 +80,13 @@ python -m loudbatch normalize /path/to/audio_dir -o /path/to/out_dir --csv /path
 | `--csv` | （必須） | ファイルごとの目標 Integrated（LUFS）。`filename` と `integrated_lufs` 列が必要（`--column` で別名可） |
 | `--reference` | なし | レベルの基準になる音声フォルダ。`reference_duration` の比較元。拡張子なしのファイル名で照合 |
 | `-r` / `--recursive` | off | サブフォルダも対象 |
+| `--keep-root` | off | 入力フォルダ名を `-o` の直下に残す（`out_dir/audio_dir/...`）。結果 CSV もその中 |
 | `--column` | なし | CSV 列名の置き換え（繰り返し可）。入力 CSV の目標列は `integrated_lufs`、結果 CSV の実測列は `input_lufs`（別名はそれぞれ別指定） |
 | `--meter` | `ffmpeg` | Integrated の計測方法。`ffmpeg`（ebur128）、`pyloudnorm`、`apple`（macOS 27 の Music Understanding）。`measure` でも同じ |
 
-照合は拡張子なしのファイル名です（既存 CSV に `.wav` などが付いていても読み込めます）。CSV に目標が無いファイルは書き出さず `status=error` になります。元ファイルは変更しません。相対パス構造を保ったまま出力フォルダへ書き出します。ピーク制限は行わないため、ブースト時は 0 dBFS を超えてクリップし得ます。
+照合は拡張子なしのファイル名です（既存 CSV に `.wav` などが付いていても読み込めます）。CSV に目標が無いファイルは書き出さず `status=error` になります。元ファイルは変更しません。相対パス構造を保ったまま出力フォルダへ書き出します。`--keep-root` を付けると、その相対パスの前に入力フォルダ名が付きます。ピーク制限は行わないため、ブースト時は 0 dBFS を超えてクリップし得ます。
 
-正規化結果は出力フォルダの `loudbatch_normalize.csv` に記録します。ゲイン適用後の予測ピークが 0 を超える場合も、基準ファイルと出力の長さが違う場合も、ファイルは書き出し、コンソールに警告を出し CSV のフラグで判別できます。
+正規化結果は出力フォルダ（`--keep-root` ではその入力フォルダ名の直下）の `loudbatch_normalize.csv` に記録します。ゲイン適用後の予測ピークが 0 を超える場合も、基準ファイルと出力の長さが違う場合も、ファイルは書き出し、コンソールに警告を出し CSV のフラグで判別できます。
 
 | 列 | 内容 |
 | --- | --- |
