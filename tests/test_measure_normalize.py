@@ -48,6 +48,7 @@ from loudbatch.measure import (
 from loudbatch.normalize import (
     _peak_status,
     duration_compare_status,
+    kept_root_output_dir,
     normalize_directory,
     pcm_codec_from_stream,
     reference_files_by_stem,
@@ -169,6 +170,16 @@ class MeterOptionTests(unittest.TestCase):
             ]
         )
         self.assertEqual(normalize_args.meter, METER_APPLE)
+
+    def test_normalize_keep_root_flag(self) -> None:
+        args = build_parser().parse_args(
+            ["normalize", "in", "-o", "out", "--csv", "targets.csv", "--keep-root"]
+        )
+        self.assertTrue(args.keep_root)
+        default_args = build_parser().parse_args(
+            ["normalize", "in", "-o", "out", "--csv", "targets.csv"]
+        )
+        self.assertFalse(default_args.keep_root)
 
     def test_duration_requires_reference(self) -> None:
         with self.assertRaises(SystemExit):
@@ -1216,6 +1227,90 @@ class DurationCompareTests(unittest.TestCase):
             duration_compare_status(None, {"sample_rate": "48000", "nb_samples": "1"}),
             "unknown",
         )
+
+
+class KeptRootOutputDirTests(unittest.TestCase):
+    def test_nests_input_basename_under_output(self) -> None:
+        output_dir = Path("/tmp/out")
+        input_dir = Path("/tmp/audio_dir")
+        self.assertEqual(
+            kept_root_output_dir(output_dir, input_dir, keep_root=False),
+            output_dir,
+        )
+        self.assertEqual(
+            kept_root_output_dir(output_dir, input_dir, keep_root=True),
+            output_dir / "audio_dir",
+        )
+
+    def test_resolves_dot_input_name(self) -> None:
+        dest = kept_root_output_dir(Path("/tmp/out"), Path("."), keep_root=True)
+        self.assertEqual(dest, Path("/tmp/out") / Path(".").resolve().name)
+
+    def test_rejects_when_keep_root_dest_is_input(self) -> None:
+        _clean_work_root()
+        input_dir = WORK_ROOT / "show"
+        input_dir.mkdir(parents=True)
+        try:
+            with self.assertRaises(SystemExit) as ctx:
+                normalize_directory(
+                    input_dir,
+                    WORK_ROOT,
+                    csv_path=WORK_ROOT / "missing.csv",
+                    keep_root=True,
+                )
+            self.assertIn("入力フォルダと別", str(ctx.exception))
+        finally:
+            _clean_work_root()
+
+
+@unittest.skipUnless(_ffmpeg_available(), "ffmpeg が PATH 上にありません")
+class KeepRootNormalizeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        _clean_work_root()
+        self.input_dir = WORK_ROOT / "show"
+        self.normalize_out = WORK_ROOT / "normalize_out"
+        _generate_sine(self.input_dir / "a.wav", volume_db=-12.0, duration=0.5)
+        _generate_sine(
+            self.input_dir / "session1" / "b.wav",
+            volume_db=-18.0,
+            duration=0.5,
+        )
+
+    def tearDown(self) -> None:
+        _clean_work_root()
+
+    def test_keep_root_nests_relative_paths_under_input_name(self) -> None:
+        normalize_directory(
+            self.input_dir,
+            self.normalize_out,
+            csv_path=_write_targets_csv(
+                WORK_ROOT / "targets.csv",
+                {"a": TARGET_I, "b": TARGET_I},
+            ),
+            recursive=True,
+            keep_root=True,
+        )
+        nested = self.normalize_out / "show"
+        self.assertTrue((nested / "a.wav").is_file())
+        self.assertTrue((nested / "session1" / "b.wav").is_file())
+        self.assertTrue((nested / "loudbatch_normalize.csv").is_file())
+        self.assertFalse((self.normalize_out / "a.wav").exists())
+        self.assertFalse((self.normalize_out / "loudbatch_normalize.csv").exists())
+
+    def test_without_keep_root_uses_output_root(self) -> None:
+        normalize_directory(
+            self.input_dir,
+            self.normalize_out,
+            csv_path=_write_targets_csv(
+                WORK_ROOT / "targets.csv",
+                {"a": TARGET_I, "b": TARGET_I},
+            ),
+            recursive=True,
+        )
+        self.assertTrue((self.normalize_out / "a.wav").is_file())
+        self.assertTrue((self.normalize_out / "session1" / "b.wav").is_file())
+        self.assertTrue((self.normalize_out / "loudbatch_normalize.csv").is_file())
+        self.assertFalse((self.normalize_out / "show").exists())
 
 
 class ReferenceIndexTests(unittest.TestCase):

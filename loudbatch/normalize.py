@@ -313,6 +313,23 @@ def normalize_file(
     return row
 
 
+def kept_root_output_dir(
+    output_dir: Path,
+    input_dir: Path,
+    *,
+    keep_root: bool,
+) -> Path:
+    """Return the directory that receives normalize outputs."""
+    if not keep_root:
+        return output_dir
+    name = input_dir.name
+    if name in {"", ".", ".."}:
+        name = input_dir.resolve().name
+    if not name or name in {".", ".."}:
+        raise SystemExit("入力フォルダ名を出力に含められません")
+    return output_dir / name
+
+
 def normalize_directory(
     input_dir: Path,
     output_dir: Path,
@@ -320,10 +337,16 @@ def normalize_directory(
     csv_path: Path,
     reference_dir: Optional[Path] = None,
     recursive: bool = False,
+    keep_root: bool = False,
     column_map: Optional[Mapping[str, str]] = None,
     meter: str = METER_FFMPEG,
 ) -> List[Dict[str, object]]:
     meter = resolve_meter(meter)
+    dest_dir = kept_root_output_dir(output_dir, input_dir, keep_root=keep_root)
+    if dest_dir.resolve() == input_dir.resolve():
+        raise SystemExit(
+            "出力フォルダは入力フォルダと別にしてください（元ファイルを保持します）"
+        )
     targets = load_targets_csv(csv_path, column_map=column_map)
     references = (
         reference_files_by_stem(reference_dir, recursive=recursive)
@@ -331,7 +354,7 @@ def normalize_directory(
         else {}
     )
     compare_duration = reference_dir is not None
-    output_csv = output_dir / "loudbatch_normalize.csv"
+    output_csv = dest_dir / "loudbatch_normalize.csv"
     files = iter_audio_files(input_dir, recursive=recursive)
     if not files:
         print(f"音声ファイルが見つかりません: {input_dir}")
@@ -344,7 +367,7 @@ def normalize_directory(
         print_summary("normalize", 0, 0)
         return []
 
-    output_dir.mkdir(parents=True, exist_ok=True)
+    dest_dir.mkdir(parents=True, exist_ok=True)
     print(f"メーター: {meter}")
     rows: List[Dict[str, object]] = []
     ok = 0
@@ -352,7 +375,7 @@ def normalize_directory(
 
     for src in files:
         rel = relative_under(input_dir, src)
-        dst = (output_dir / rel).resolve()
+        dst = (dest_dir / rel).resolve()
         print(f"正規化中: {src.name} → {dst}")
         target_i = targets.get(csv_filename(src))
         reference = references.get(csv_filename(src))
